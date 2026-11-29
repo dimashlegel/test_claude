@@ -573,11 +573,57 @@ document.addEventListener("submit", async (ev) => {
 });
 window.addEventListener("hashchange", () => { state.confirmDel = false; render(); window.scrollTo({ top: 0 }); });
 
+/* ---------- standalone mode (GitHub Pages etc.): data kept in this browser ---------- */
+function localDB() {
+  const KEY = "assembly-dashboard-db-v1";
+  let mem = { batches: {}, progress: {} };
+  const load = () => { try { const raw = localStorage.getItem(KEY); if (raw) mem = Object.assign({ batches: {}, progress: {} }, JSON.parse(raw)); } catch (e) {} };
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(mem)); } catch (e) {} };
+  const listeners = [];
+  const emit = () => listeners.forEach((l) => l());
+  const merge = (a, b) => { const o = { ...(a || {}) }; for (const k in b) { const v = b[k]; o[k] = v && typeof v === "object" && !Array.isArray(v) && o[k] && typeof o[k] === "object" ? merge(o[k], v) : v; } return o; };
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  load();
+  window.addEventListener("storage", (e) => { if (e.key === KEY) { load(); emit(); } });
+  const docRef = (col, id) => ({
+    id, path: col + "/" + id,
+    async get() { const d = (mem[col] || {})[id]; return { id, exists: !!d, data: () => d, metadata: { fromCache: false, hasPendingWrites: false } }; },
+    async set(data) { mem[col] = mem[col] || {}; mem[col][id] = JSON.parse(JSON.stringify(data)); save(); emit(); },
+    async update(data) { if (!(mem[col] || {})[id]) throw { code: "invalid_argument" }; mem[col][id] = merge(mem[col][id], JSON.parse(JSON.stringify(data))); save(); emit(); },
+    async delete() { if (mem[col]) delete mem[col][id]; save(); emit(); },
+  });
+  const query = (col, order) => ({
+    orderBy(field, dir) { return query(col, { field, dir: dir || "asc" }); },
+    doc(id) { return docRef(col, id || uid()); },
+    onSnapshot(next) {
+      const fire = () => {
+        let rows = Object.entries(mem[col] || {});
+        if (order) rows.sort((a, b) => String(a[1][order.field] ?? "").localeCompare(String(b[1][order.field] ?? "")) * (order.dir === "desc" ? -1 : 1));
+        next({ size: rows.length, metadata: { fromCache: false, hasPendingWrites: false }, docs: rows.map(([id, d]) => ({ id, exists: true, data: () => d })) });
+      };
+      listeners.push(fire); setTimeout(fire, 0);
+      return () => { const i = listeners.indexOf(fire); if (i >= 0) listeners.splice(i, 1); };
+    },
+  });
+  return {
+    collection: (c) => query(c),
+    doc: (path) => { const [c, id] = path.split("/"); return docRef(c, id); },
+  };
+}
+
 /* ---------- boot ---------- */
 render();
 (async () => {
   const conn = $("conn");
-  const db = window.claude && window.claude.use ? await window.claude.use("db") : null;
+  if (!(window.claude && window.claude.use)) {
+    state.db = localDB(); state.me = "local"; state.profiles.local = { name: "Цей пристрій" };
+    conn.textContent = "Локальний режим: відмітки зберігаються лише в цьому браузері";
+    conn.className = "status-note";
+    state.db.collection("batches").orderBy("createdAt", "asc").onSnapshot((snap) => { state.batches = snap.docs.map((d) => ({ id: d.id, ...d.data() })); state.loaded.b = true; render(); });
+    state.db.collection("progress").onSnapshot((snap) => { const m = {}; snap.docs.forEach((d) => { m[d.id] = d.data(); }); state.progress = m; state.loaded.p = true; render(); });
+    return;
+  }
+  const db = await window.claude.use("db");
   if (!db) {
     conn.textContent = "База недоступна: увійдіть у claude.ai, щоб бачити й відмічати готовність.";
     conn.className = "status-note warn";
