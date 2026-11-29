@@ -170,6 +170,35 @@ label.f input { border: 1px solid var(--line); background: var(--surface-2); bor
 .signbtn { width: 100%; justify-content: center; }
 .signbtn.on { background: var(--done); border-color: var(--done); color: var(--surface); }
 .signinfo { font-size: .78rem; color: var(--muted); }
+.stack { display: flex; flex-direction: column; gap: 24px; }
+.stack-sm { display: flex; flex-direction: column; gap: 12px; }
+.facts { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: .85rem; }
+.crumbs { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: .9rem; color: var(--muted); }
+.crumbs a { color: var(--accent); text-decoration: none; font-weight: 500; }
+.crumbs a:hover { text-decoration: underline; }
+.mono-h { font-family: var(--font-mono); font-weight: 500; font-size: 1.8rem; letter-spacing: 0; }
+/* car tiles on batch cards */
+.strip { display: flex; flex-wrap: wrap; gap: 3px; margin-top: auto; }
+.strip i { width: 12px; height: 12px; border-radius: 2px; background: var(--surface-2); border: 1px solid var(--line); position: relative; overflow: hidden; }
+.strip i.work { background: linear-gradient(to top, var(--work) var(--p), var(--work-soft) var(--p)); border-color: var(--work); }
+.strip i.done { background: var(--done); border-color: var(--done); }
+/* department bars in batch header */
+.deptbars { display: grid; gap: 6px; max-width: 460px; width: 100%; }
+.db { display: grid; grid-template-columns: 54px minmax(0, 1fr) 54px; gap: 10px; align-items: center; }
+.db .dn { font: 500 .72rem/1 var(--font-mono); text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.db .dv { font-size: .78rem; text-align: right; }
+.bar2 { height: 8px; border-radius: 4px; background: var(--surface-2); border: 1px solid var(--line); display: flex; overflow: hidden; }
+.bar2 i { display: block; height: 100%; }
+.bar2 i.g { background: var(--done); }
+.bar2 i.a { background: var(--work); }
+.filters { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 6px 12px; font-size: .85rem; display: inline-flex; gap: 6px; align-items: center; }
+.chip .mono { color: var(--muted); font-size: .78rem; }
+.chip.on { background: var(--accent); border-color: var(--accent); color: var(--surface); }
+.chip.on .mono { color: inherit; opacity: .85; }
+.pbar { width: 90px; height: 6px; border-radius: 3px; background: var(--surface-2); border: 1px solid var(--line); overflow: hidden; margin-bottom: 4px; }
+.pbar i { display: block; height: 100%; }
+table.cars { min-width: 760px; }
 .danger-zone { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(18px + env(safe-area-inset-bottom, 0px)); background: var(--fg); color: var(--bg); padding: 10px 16px; border-radius: 8px; font-size: .9rem; z-index: 20; max-width: calc(100% - 32px); }
 @media (prefers-reduced-motion: reduce) { .card { transition: none; } .card:hover { transform: none; } }
@@ -218,35 +247,54 @@ const DEPTS = [
       { id: "t2", text: "Перевірка на роликовому стенді та тест-драйв" },
       { id: "t3", text: "Фінальний огляд, підписання паспорта якості" } ] },
 ];
-const TOTAL_TASKS = DEPTS.reduce((n, d) => n + d.tasks.length, 0);
+const TASKS_PER_CAR = DEPTS.reduce((n, d) => n + d.tasks.length, 0);
+const MAX_UNITS = 200;
 
 const EXAMPLES = [
-  { code: "П-2611-A", model: "Седан Comfort", units: 24, paint: "Сріблястий металік", due: offsetDate(6) },
-  { code: "П-2611-B", model: "Кросовер 4x4", units: 12, paint: "Графіт", due: offsetDate(10) },
-  { code: "П-2612-C", model: "Фургон Cargo", units: 8, paint: "Білий", due: offsetDate(3) },
+  { code: "П-2611-A", model: "Седан Comfort", units: 12, paint: "Сріблястий металік", due: offsetDate(6) },
+  { code: "П-2611-B", model: "Кросовер 4x4", units: 8, paint: "Графіт", due: offsetDate(10) },
+  { code: "П-2612-C", model: "Фургон Cargo", units: 6, paint: "Білий", due: offsetDate(3) },
 ];
 function offsetDate(days) { const d = new Date(); d.setDate(d.getDate() + days); return d.toISOString().slice(0, 10); }
 
-const state = { db: null, user: null, me: null, batches: [], progress: {}, loaded: { b: false, p: false }, profiles: {}, showForm: false, confirmDel: false, canWrite: true };
+const state = { db: null, user: null, me: null, batches: [], cars: {}, loaded: { b: false, c: false }, profiles: {}, showForm: false, draft: null, confirmDel: false, canWrite: true, filter: "all" };
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const pad = (n) => String(n).padStart(2, "0");
 
 /* ---------- derived ---------- */
-function prog(batchId, deptId) { return state.progress[batchId + "_" + deptId] || null; }
-function deptState(batchId, dept) {
-  const p = prog(batchId, dept.id);
+function carKey(batchId, n) { return batchId + "_" + n; }
+function carLabel(b, n) { return (b.code || "Авто") + "-" + pad(n); }
+function unitsOf(b) { return Math.max(0, Math.min(MAX_UNITS, parseInt(b.units, 10) || 0)); }
+function deptState(car, dept) {
+  const p = car && car.depts && car.depts[dept.id];
   const tasks = (p && p.tasks) || {};
   const done = dept.tasks.filter((t) => tasks[t.id] && tasks[t.id].done).length;
   const signed = !!(p && p.signed && p.signed.done);
   return { done, total: dept.tasks.length, signed, tasks, signedInfo: p && p.signed };
 }
-function batchStats(b) {
-  const ds = DEPTS.map((d) => deptState(b.id, d));
-  const tasksDone = ds.reduce((n, s) => n + s.done, 0);
+function carStats(batchId, n) {
+  const car = state.cars[carKey(batchId, n)];
+  const ds = DEPTS.map((d) => deptState(car, d));
+  const tasksDone = ds.reduce((k, s) => k + s.done, 0);
   const signed = ds.filter((s) => s.signed).length;
-  const pct = Math.round((tasksDone / TOTAL_TASKS) * 100);
-  const ready = signed === DEPTS.length;
-  return { ds, tasksDone, signed, pct, ready, started: tasksDone > 0 };
+  return { n, ds, tasksDone, signed, pct: Math.round(tasksDone / TASKS_PER_CAR * 100), ready: signed === DEPTS.length, started: tasksDone > 0 || signed > 0 };
+}
+function batchStats(b) {
+  const units = unitsOf(b);
+  const cars = [];
+  for (let n = 1; n <= units; n++) cars.push(carStats(b.id, n));
+  const depts = DEPTS.map((d, i) => {
+    const signedCars = cars.filter((c) => c.ds[i].signed).length;
+    const tasks = cars.reduce((k, c) => k + c.ds[i].done, 0);
+    return { signedCars, tasks, workCars: cars.filter((c) => !c.ds[i].signed && c.ds[i].done > 0).length,
+      signedFrac: units ? signedCars / units : 0, taskFrac: units ? tasks / (units * d.tasks.length) : 0 };
+  });
+  const tasksDone = cars.reduce((k, c) => k + c.tasksDone, 0);
+  const readyCars = cars.filter((c) => c.ready).length;
+  return { units, cars, depts, tasksDone, readyCars,
+    pct: units ? Math.round(tasksDone / (units * TASKS_PER_CAR) * 100) : 0,
+    ready: units > 0 && readyCars === units, started: cars.some((c) => c.started) };
 }
 function daysLeft(due) {
   if (!due) return null;
@@ -265,8 +313,9 @@ function fmtDue(due) {
 }
 function nameOf(id) { if (!id) return "—"; const p = state.profiles[id]; return (p && p.name) || "Співробітник"; }
 
-/* ---------- ring visual ---------- */
-function ring(b, st, size) {
+/* ---------- ring visual ----------
+   segs: one per department, {signed: 0..1 (green), work: 0..1 total incl. signed (amber beyond green)} */
+function ring(segs, pct, sub, size, subDone) {
   const cx = 60, cy = 60, r = 46, sw = 11, gapDeg = 6;
   const seg = 360 / DEPTS.length;
   const pt = (deg, rr) => { const a = (deg - 90) * Math.PI / 180; return [cx + rr * Math.cos(a), cy + rr * Math.sin(a)]; };
@@ -275,103 +324,127 @@ function ring(b, st, size) {
     const [x0, y0] = pt(a0, r), [x1, y1] = pt(a1, r);
     return `M${x0.toFixed(2)} ${y0.toFixed(2)} A${r} ${r} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
   };
+  const big = size >= 170;
   let paths = "";
   DEPTS.forEach((d, i) => {
-    const s = st.ds[i];
-    const a0 = i * seg + gapDeg / 2, a1 = (i + 1) * seg - gapDeg / 2;
-    paths += `<path d="${arc(a0, a1)}" fill="none" stroke="var(--idle)" stroke-width="${sw}" stroke-linecap="butt" opacity=".55"/>`;
-    const frac = s.signed ? 1 : s.done / s.total;
-    if (frac > 0) {
-      paths += `<path d="${arc(a0, a0 + (a1 - a0) * frac)}" fill="none" stroke="${s.signed ? "var(--done)" : "var(--work)"}" stroke-width="${sw}" stroke-linecap="butt"><title>${esc(d.name)}: ${s.done}/${s.total}${s.signed ? ", здано" : ""}</title></path>`;
-    }
-    if (size >= 170) {
+    const s = segs[i];
+    const a0 = i * seg + gapDeg / 2, a1 = (i + 1) * seg - gapDeg / 2, span = a1 - a0;
+    const tip = `${d.name}: ${s.title}`;
+    paths += `<path d="${arc(a0, a1)}" fill="none" stroke="var(--idle)" stroke-width="${sw}" opacity=".55"><title>${esc(tip)}</title></path>`;
+    const w = Math.max(s.work, s.signed);
+    if (w > s.signed) paths += `<path d="${arc(a0 + span * s.signed, a0 + span * w)}" fill="none" stroke="var(--work)" stroke-width="${sw}"><title>${esc(tip)}</title></path>`;
+    if (s.signed > 0) paths += `<path d="${arc(a0, a0 + span * s.signed)}" fill="none" stroke="var(--done)" stroke-width="${sw}"><title>${esc(tip)}</title></path>`;
+    if (big) {
       const [tx, ty] = pt((i + 0.5) * seg, r + 15);
-      paths += `<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="middle" dominant-baseline="middle" class="sub" style="font-size:8px;fill:${s.signed ? "var(--done)" : "var(--muted)"}">${esc(d.short)}</text>`;
+      paths += `<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="middle" dominant-baseline="middle" class="sub" style="font-size:8px;fill:${s.signed >= 1 ? "var(--done)" : "var(--muted)"}">${esc(d.short)}</text>`;
     }
   });
-  const label = st.ready ? "ГОТОВО" : `${st.signed}/${DEPTS.length} здано`;
-  return `<svg class="ring" viewBox="${size >= 170 ? "-18 -12 156 144" : "0 0 120 120"}" width="${size}" height="${size}" role="img" aria-label="Готовність ${st.pct}%, здано відділів ${st.signed} з ${DEPTS.length}">
+  return `<svg class="ring" viewBox="${big ? "-18 -12 156 144" : "0 0 120 120"}" width="${size}" height="${size}" role="img" aria-label="Готовність ${pct}%, ${esc(sub)}">
     ${paths}
-    <text x="60" y="58" text-anchor="middle" class="pct" style="font-size:${size >= 170 ? 24 : 26}px">${st.pct}%</text>
-    <text x="60" y="76" text-anchor="middle" class="sub" style="${st.ready ? "fill:var(--done);font-weight:600" : ""}">${label}</text>
+    <text x="60" y="58" text-anchor="middle" class="pct" style="font-size:${big ? 24 : 26}px">${pct}%</text>
+    <text x="60" y="76" text-anchor="middle" class="sub" style="${subDone ? "fill:var(--done);font-weight:600" : ""}">${esc(sub)}</text>
   </svg>`;
 }
-function statusPill(b, st) {
+function batchRing(b, st, size) {
+  const segs = st.depts.map((d) => ({ signed: d.signedFrac, work: d.taskFrac, title: `здано ${d.signedCars}/${st.units} авто` }));
+  return ring(segs, st.pct, st.ready ? "ГОТОВО" : `${st.readyCars}/${st.units} авто`, size, st.ready);
+}
+function carRing(cs, size) {
+  const segs = cs.ds.map((s) => ({ signed: s.signed ? 1 : 0, work: s.done / s.total, title: `${s.done}/${s.total}${s.signed ? ", здано" : ""}` }));
+  return ring(segs, cs.pct, cs.ready ? "ГОТОВО" : `${cs.signed}/${DEPTS.length} здано`, size, cs.ready);
+}
+function batchPill(b, st) {
   const dl = daysLeft(b.due);
   if (st.ready) return `<span class="pill done">✓ Готова до відвантаження</span>`;
   if (dl !== null && dl < 0) return `<span class="pill late">Прострочено на ${-dl} дн.</span>`;
   if (!st.started) return `<span class="pill idle">Не розпочато</span>`;
   return `<span class="pill work">В роботі</span>`;
 }
+function carPill(cs) {
+  if (cs.ready) return `<span class="pill done">✓ Готове</span>`;
+  if (!cs.started) return `<span class="pill idle">Не розпочато</span>`;
+  return `<span class="pill work">В роботі</span>`;
+}
+function deptCell(s) {
+  const cls = s.signed ? "done" : s.done ? "work" : "idle";
+  return `<span class="cell ${cls}">${s.signed ? "✓" : `${s.done}/${s.total}`}</span>`;
+}
 
 /* ---------- views ---------- */
+function loadingHtml(msg) { return `<div class="empty"><span class="eyebrow">Завантаження</span><p>${esc(msg)}</p></div>`; }
+
 function renderHome() {
   const v = $("view");
+  if (!state.loaded.b) { v.innerHTML = loadingHtml("Отримуємо партії та відмітки відділів…"); return; }
   const bs = state.batches;
-  if (!state.loaded.b) {
-    v.innerHTML = `<div class="empty"><span class="eyebrow">Завантаження</span><p>Отримуємо партії та відмітки відділів…</p></div>`;
-    return;
-  }
   const stats = bs.map((b) => ({ b, st: batchStats(b) }));
-  const ready = stats.filter((x) => x.st.ready).length;
-  const units = stats.filter((x) => !x.st.ready).reduce((n, x) => n + (Number(x.b.units) || 0), 0);
-  const avg = stats.length ? Math.round(stats.reduce((n, x) => n + x.st.pct, 0) / stats.length) : 0;
-  // bottleneck: department with most open (unsigned) batches
+  const readyBatches = stats.filter((x) => x.st.ready).length;
+  const totalCars = stats.reduce((n, x) => n + x.st.units, 0);
+  const readyCars = stats.reduce((n, x) => n + x.st.readyCars, 0);
   let bottleneck = null;
-  if (stats.some((x) => !x.st.ready)) {
-    const counts = DEPTS.map((d, i) => ({ d, n: stats.filter((x) => !x.st.ds[i].signed).length }));
-    counts.sort((a, b) => b.n - a.n);
+  if (readyCars < totalCars) {
+    const counts = DEPTS.map((d, i) => ({ d, n: stats.reduce((k, x) => k + (x.st.units - x.st.depts[i].signedCars), 0) }));
+    counts.sort((a, c) => c.n - a.n);
     bottleneck = counts[0];
   }
 
-  let html = `<div style="display:flex;flex-direction:column;gap:24px">`;
+  let html = `<div class="stack">`;
   html += formHtml();
   html += `<section class="kpis" aria-label="Підсумок">
-    <div class="kpi"><span class="eyebrow">Партій у роботі</span><span class="v">${stats.length - ready}</span><span class="s">усього ${stats.length}</span></div>
-    <div class="kpi"><span class="eyebrow">Готові партії</span><span class="v" style="color:var(--done)">${ready}</span><span class="s">усі 5 відділів здали</span></div>
-    <div class="kpi"><span class="eyebrow">Авто в роботі</span><span class="v">${units}</span><span class="s">шт. у незавершених партіях</span></div>
-    <div class="kpi"><span class="eyebrow">Вузьке місце</span><span class="v" style="font-size:1.35rem;line-height:1.2">${bottleneck ? esc(bottleneck.d.name) : "—"}</span><span class="s">${bottleneck ? `не здано в ${bottleneck.n} парт.` : `середня готовність ${avg}%`}</span></div>
+    <div class="kpi"><span class="eyebrow">Партій у роботі</span><span class="v">${stats.length - readyBatches}</span><span class="s">усього ${stats.length}, готових ${readyBatches}</span></div>
+    <div class="kpi"><span class="eyebrow">Готові авто</span><span class="v"><span style="color:var(--done)">${readyCars}</span><span class="muted" style="font-size:1.3rem"> / ${totalCars}</span></span><span class="s">усі 5 відділів здали</span></div>
+    <div class="kpi"><span class="eyebrow">Авто в роботі</span><span class="v">${totalCars - readyCars}</span><span class="s">шт. ще не готові</span></div>
+    <div class="kpi"><span class="eyebrow">Вузьке місце</span><span class="v" style="font-size:1.35rem;line-height:1.2">${bottleneck ? esc(bottleneck.d.name) : "—"}</span><span class="s">${bottleneck ? `не здано ${bottleneck.n} авто` : "усе здано"}</span></div>
   </section>`;
 
   if (!bs.length) {
     html += `<div class="empty"><span class="eyebrow">Партій ще немає</span>
       <h2>Додайте першу партію</h2>
-      <p>Тут з’являться кільця готовності по кожній партії: п’ять сегментів відповідають відділам, а заповнення показує виконані задачі. Відділи відмічають задачі та здають свою частину на сторінці партії.</p>
+      <p>Тут з’являться кільця готовності по кожній партії: п’ять сегментів відповідають відділам. Зелена частина сегмента показує, скільки авто відділ уже здав. Відкрийте партію, щоб побачити кожне авто окремо.</p>
       <div class="row">${state.canWrite && state.db ? `<button class="btn primary" type="button" data-act="new">+ Нова партія</button><button class="btn" type="button" data-act="examples">Додати 3 приклади партій</button>` : `<span class="muted">Немає доступу до запису.</span>`}</div></div>`;
   } else {
-    html += `<section style="display:flex;flex-direction:column;gap:12px">
-      <div class="section-head"><h2>Партії</h2>
-        <div class="legend"><span><i class="sw" style="background:var(--done)"></i>Відділ здав</span><span><i class="sw" style="background:var(--work)"></i>В роботі</span><span><i class="sw" style="background:var(--idle)"></i>Не розпочато</span></div></div>
+    html += `<section class="stack-sm">
+      <div class="section-head"><h2>Партії</h2>${legendHtml()}</div>
       <div class="cards">`;
     stats.forEach(({ b, st }) => {
       const dl = daysLeft(b.due);
-      html += `<button class="card" type="button" data-open="${esc(b.id)}">
-        <div>${ring(b, st, 132)}</div>
+      html += `<button class="card" type="button" data-go="b-${esc(b.id)}">
+        <div>${batchRing(b, st, 132)}</div>
         <div class="meta">
           <span class="code">${esc(b.code || "—")}</span>
           <span class="model">${esc(b.model || "Без назви")}</span>
-          <span class="facts"><span class="mono">${esc(b.units || 0)} шт.</span>${b.paint ? `<span>${esc(b.paint)}</span>` : ""}<span>до ${fmtDue(b.due)}${dl !== null && !st.ready && dl >= 0 ? ` · ${dl} дн.` : ""}</span></span>
-          ${statusPill(b, st)}
-          <div class="pipe">${DEPTS.map((d, i) => { const s = st.ds[i]; const w = s.signed ? 100 : Math.round(s.done / s.total * 100); return `<div class="seg ${s.signed ? "signed" : ""}" title="${esc(d.name)}: ${s.done}/${s.total}${s.signed ? ", здано" : ""}"><div class="bar"><i style="width:${w}%"></i></div><span class="lbl">${esc(d.short)}</span></div>`; }).join("")}</div>
+          <span class="facts"><span class="mono">${st.units} шт.</span>${b.paint ? `<span>${esc(b.paint)}</span>` : ""}<span>до ${fmtDue(b.due)}${dl !== null && !st.ready && dl >= 0 ? ` · ${dl} дн.` : ""}</span></span>
+          ${batchPill(b, st)}
+          ${carStrip(st, 6)}
         </div></button>`;
     });
     html += `</div></section>`;
 
-    html += `<section style="display:flex;flex-direction:column;gap:12px">
-      <div class="section-head"><h2>Матриця: партія × відділ</h2><span class="muted" style="font-size:.85rem">Натисніть на рядок, щоб відкрити партію</span></div>
-      <div class="matrix-wrap"><table class="matrix"><thead><tr><th>Партія</th>${DEPTS.map((d) => `<th>${esc(d.short)}</th>`).join("")}<th>Разом</th></tr></thead><tbody>`;
+    html += `<section class="stack-sm">
+      <div class="section-head"><h2>Матриця: партія × відділ</h2><span class="muted" style="font-size:.85rem">Скільки авто здав кожен відділ</span></div>
+      <div class="matrix-wrap"><table class="matrix"><thead><tr><th>Партія</th>${DEPTS.map((d) => `<th>${esc(d.short)}</th>`).join("")}<th>Готові авто</th><th>Разом</th></tr></thead><tbody>`;
     stats.forEach(({ b, st }) => {
-      html += `<tr data-open="${esc(b.id)}" tabindex="0"><th scope="row"><span class="mono" style="color:var(--accent)">${esc(b.code || "—")}</span><br><span style="font-weight:500">${esc(b.model || "")}</span></th>`;
-      st.ds.forEach((s) => {
-        const cls = s.signed ? "done" : s.done ? "work" : "idle";
-        html += `<td><span class="cell ${cls}">${s.signed ? "✓ здано" : `${s.done}/${s.total}`}</span></td>`;
+      html += `<tr data-go="b-${esc(b.id)}" tabindex="0"><th scope="row"><span class="mono" style="color:var(--accent)">${esc(b.code || "—")}</span><br><span style="font-weight:500">${esc(b.model || "")}</span></th>`;
+      st.depts.forEach((d) => {
+        const cls = st.units && d.signedCars === st.units ? "done" : d.tasks ? "work" : "idle";
+        html += `<td><span class="cell ${cls}">${d.signedCars}/${st.units}</span></td>`;
       });
-      html += `<td class="mono" style="font-weight:500">${st.pct}%</td></tr>`;
+      html += `<td class="mono">${st.readyCars}/${st.units}</td><td class="mono" style="font-weight:500">${st.pct}%</td></tr>`;
     });
     html += `</tbody></table></div></section>`;
   }
   html += `</div>`;
   v.innerHTML = html;
+}
+function legendHtml() {
+  return `<div class="legend"><span><i class="sw" style="background:var(--done)"></i>Здано</span><span><i class="sw" style="background:var(--work)"></i>В роботі</span><span><i class="sw" style="background:var(--idle)"></i>Не розпочато</span></div>`;
+}
+/* one small tile per car, colored by its state */
+function carStrip(st, size) {
+  return `<div class="strip" aria-label="Авто в партії: готові ${st.readyCars} з ${st.units}">${st.cars.map((c) => {
+    const cls = c.ready ? "done" : c.started ? "work" : "idle";
+    return `<i class="${cls}" style="--p:${c.pct}%" title="Авто ${pad(c.n)}: ${c.pct}%"></i>`;
+  }).join("")}</div>`;
 }
 
 function formHtml() {
@@ -383,7 +456,7 @@ function formHtml() {
     <div class="form-grid">
       <label class="f">Код партії<input id="fCode" name="code" placeholder="П-2612-D" maxlength="24" value="${val("fCode", "")}" required></label>
       <label class="f">Модель / тип авто<input id="fModel" name="model" placeholder="Седан Comfort" maxlength="60" value="${val("fModel", "")}" required></label>
-      <label class="f">Кількість, шт.<input id="fUnits" name="units" type="number" min="1" max="9999" value="${val("fUnits", "10")}" required></label>
+      <label class="f">Кількість авто, шт.<input id="fUnits" name="units" type="number" min="1" max="${MAX_UNITS}" value="${val("fUnits", "10")}" required></label>
       <label class="f">Плановий термін<input id="fDue" name="due" type="date" value="${val("fDue", offsetDate(7))}"></label>
       <label class="f" style="grid-column:1 / -1">Колір / код фарби (необов’язково)<input id="fPaint" name="paint" placeholder="Сріблястий металік" maxlength="60" value="${val("fPaint", "")}"></label>
     </div>
@@ -391,32 +464,82 @@ function formHtml() {
   </form>`;
 }
 
-function renderDetail(id) {
+function notFound(msg) {
+  return `<div class="empty"><span class="eyebrow">Не знайдено</span><h2>${esc(msg)}</h2><p>Можливо, партію видалили.</p><a class="btn" href="#">← До всіх партій</a></div>`;
+}
+
+function renderBatch(id) {
   const v = $("view");
   const b = state.batches.find((x) => x.id === id);
-  if (!b) {
-    v.innerHTML = state.loaded.b
-      ? `<div class="empty"><span class="eyebrow">Не знайдено</span><h2>Партію не знайдено</h2><p>Можливо, її видалили.</p><a class="btn" href="#">← До всіх партій</a></div>`
-      : `<div class="empty"><span class="eyebrow">Завантаження</span><p>Отримуємо дані партії…</p></div>`;
-    return;
-  }
+  if (!b) { v.innerHTML = state.loaded.b ? notFound("Партію не знайдено") : loadingHtml("Отримуємо дані партії…"); return; }
   const st = batchStats(b);
   const dl = daysLeft(b.due);
-  let html = `<div style="display:flex;flex-direction:column;gap:20px">
-    <a class="btn ghost back" href="#">← Усі партії</a>
+  const counts = { all: st.units, ready: st.readyCars, work: st.cars.filter((c) => c.started && !c.ready).length, idle: st.cars.filter((c) => !c.started).length };
+  const shown = st.cars.filter((c) => state.filter === "all" || (state.filter === "ready" ? c.ready : state.filter === "work" ? c.started && !c.ready : !c.started));
+
+  let html = `<div class="stack">
+    <nav class="crumbs"><a href="#">Усі партії</a><span>/</span><span>${esc(b.code || "—")}</span></nav>
     <section class="detail-head">
-      <div>${ring(b, st, 220)}</div>
+      <div>${batchRing(b, st, 220)}</div>
       <div class="meta">
         <span class="eyebrow">Партія <span class="mono" style="color:var(--accent)">${esc(b.code || "—")}</span></span>
         <h1>${esc(b.model || "Без назви")}</h1>
-        <span class="facts muted" style="display:flex;flex-wrap:wrap;gap:4px 16px"><span class="mono">${esc(b.units || 0)} шт.</span>${b.paint ? `<span>Фарба: ${esc(b.paint)}</span>` : ""}<span>Термін: ${fmtDue(b.due)}${dl !== null && !st.ready ? (dl >= 0 ? ` (лишилось ${dl} дн.)` : ` (прострочено ${-dl} дн.)`) : ""}</span></span>
-        ${statusPill(b, st)}
-        <span class="muted" style="font-size:.88rem">Виконано задач: <span class="mono">${st.tasksDone}/${TOTAL_TASKS}</span> · здали відділи: <span class="mono">${st.signed}/${DEPTS.length}</span></span>
+        <span class="facts muted"><span class="mono">${st.units} шт.</span>${b.paint ? `<span>Фарба: ${esc(b.paint)}</span>` : ""}<span>Термін: ${fmtDue(b.due)}${dl !== null && !st.ready ? (dl >= 0 ? ` (лишилось ${dl} дн.)` : ` (прострочено ${-dl} дн.)`) : ""}</span></span>
+        ${batchPill(b, st)}
+        <div class="deptbars">${DEPTS.map((d, i) => { const x = st.depts[i]; return `<div class="db"><span class="dn">${esc(d.short)}</span><div class="bar2"><i class="g" style="width:${(x.signedFrac * 100).toFixed(1)}%"></i><i class="a" style="width:${(Math.max(0, x.taskFrac - x.signedFrac) * 100).toFixed(1)}%"></i></div><span class="mono dv">${x.signedCars}/${st.units}</span></div>`; }).join("")}</div>
+      </div>
+    </section>
+    <section class="stack-sm">
+      <div class="section-head"><h2>Авто в партії</h2>${legendHtml()}</div>
+      <div class="filters" role="group" aria-label="Фільтр авто">
+        ${[["all", "Усі"], ["work", "В роботі"], ["idle", "Не розпочато"], ["ready", "Готові"]].map(([k, l]) => `<button type="button" class="chip ${state.filter === k ? "on" : ""}" data-filter="${k}" aria-pressed="${state.filter === k}">${l} <span class="mono">${counts[k]}</span></button>`).join("")}
+      </div>
+      <div class="matrix-wrap"><table class="matrix cars"><thead><tr><th>Авто</th>${DEPTS.map((d) => `<th>${esc(d.short)}</th>`).join("")}<th>Готовність</th><th>Статус</th></tr></thead><tbody>`;
+  if (!shown.length) html += `<tr><td colspan="${DEPTS.length + 3}" class="muted">Немає авто з таким статусом.</td></tr>`;
+  shown.forEach((c) => {
+    html += `<tr data-go="c-${esc(b.id)}-${c.n}" tabindex="0">
+      <th scope="row"><span class="mono" style="color:var(--accent)">${esc(carLabel(b, c.n))}</span><br><span class="muted" style="font-weight:400;font-size:.8rem">Авто ${c.n} з ${st.units}</span></th>
+      ${c.ds.map((s) => `<td>${deptCell(s)}</td>`).join("")}
+      <td><div class="pbar"><i style="width:${c.pct}%;background:${c.ready ? "var(--done)" : "var(--work)"}"></i></div><span class="mono" style="font-size:.8rem">${c.pct}%</span></td>
+      <td>${carPill(c)}</td></tr>`;
+  });
+  html += `</tbody></table></div></section>`;
+  if (state.canWrite && state.db) {
+    html += `<div class="danger-zone">${state.confirmDel
+      ? `<span>Видалити партію ${esc(b.code)} разом з відмітками по всіх авто?</span><button class="btn danger" type="button" data-act="delyes" data-id="${esc(b.id)}">Так, видалити</button><button class="btn ghost" type="button" data-act="delno">Скасувати</button>`
+      : `<button class="btn ghost danger" type="button" data-act="del">Видалити партію</button>`}</div>`;
+  }
+  html += `</div>`;
+  v.innerHTML = html;
+}
+
+function renderCar(batchId, n) {
+  const v = $("view");
+  const b = state.batches.find((x) => x.id === batchId);
+  if (!b) { v.innerHTML = state.loaded.b ? notFound("Авто не знайдено") : loadingHtml("Отримуємо дані авто…"); return; }
+  const units = unitsOf(b);
+  if (!(n >= 1 && n <= units)) { v.innerHTML = notFound("Такого авто в партії немає"); return; }
+  const cs = carStats(batchId, n);
+  const writable = state.canWrite && state.db;
+  let html = `<div class="stack">
+    <nav class="crumbs"><a href="#">Усі партії</a><span>/</span><a href="#b-${esc(b.id)}">${esc(b.code || "—")}</a><span>/</span><span>Авто ${pad(n)}</span></nav>
+    <section class="detail-head">
+      <div>${carRing(cs, 220)}</div>
+      <div class="meta">
+        <span class="eyebrow">${esc(b.model || "")} · партія <span class="mono" style="color:var(--accent)">${esc(b.code || "—")}</span></span>
+        <h1 class="mono-h">${esc(carLabel(b, n))}</h1>
+        <span class="facts muted"><span>Авто ${n} з ${units}</span>${b.paint ? `<span>Фарба: ${esc(b.paint)}</span>` : ""}<span>Термін партії: ${fmtDue(b.due)}</span></span>
+        ${carPill(cs)}
+        <span class="muted" style="font-size:.88rem">Виконано задач: <span class="mono">${cs.tasksDone}/${TASKS_PER_CAR}</span> · здали відділи: <span class="mono">${cs.signed}/${DEPTS.length}</span></span>
+        <div class="row">
+          <a class="btn" href="#c-${esc(b.id)}-${n - 1}" ${n > 1 ? "" : 'aria-disabled="true" tabindex="-1" style="pointer-events:none;opacity:.45"'}>← Авто ${pad(Math.max(1, n - 1))}</a>
+          <a class="btn" href="#c-${esc(b.id)}-${n + 1}" ${n < units ? "" : 'aria-disabled="true" tabindex="-1" style="pointer-events:none;opacity:.45"'}>Авто ${pad(Math.min(units, n + 1))} →</a>
+        </div>
       </div>
     </section>
     <section class="depts">`;
   DEPTS.forEach((d, i) => {
-    const s = st.ds[i];
+    const s = cs.ds[i];
     const all = s.done === s.total;
     html += `<article class="dept ${s.signed ? "signed" : ""}">
       <div class="dh"><div><span class="n">ВІДДІЛ ${i + 1}/${DEPTS.length}</span><h3>${esc(d.name)}</h3><div class="scope">${esc(d.scope)}</div></div>
@@ -427,34 +550,39 @@ function renderDetail(id) {
       const done = !!(tk && tk.done);
       const cid = `cb_${d.id}_${t.id}`;
       html += `<li><label class="task ${done ? "done" : ""}" for="${cid}">
-        <input type="checkbox" id="${cid}" data-task="${d.id}|${t.id}" ${done ? "checked" : ""} ${state.canWrite && state.db ? "" : "disabled"}>
+        <input type="checkbox" id="${cid}" data-task="${d.id}|${t.id}" ${done ? "checked" : ""} ${writable ? "" : "disabled"}>
         <span><span class="t">${esc(t.text)}</span>${done ? `<span class="who">${esc(nameOf(tk.by))} · ${esc(fmtDate(tk.at))}</span>` : ""}</span></label></li>`;
     });
     html += `</ul><div class="df">`;
     if (s.signed) {
-      html += `<button class="btn signbtn on" type="button" data-sign="${d.id}" ${state.canWrite && state.db ? "" : "disabled"}>✓ Частину здано</button>
+      html += `<button class="btn signbtn on" type="button" data-sign="${d.id}" ${writable ? "" : "disabled"}>✓ Частину здано</button>
         <span class="signinfo">Здав: ${esc(nameOf(s.signedInfo.by))} · ${esc(fmtDate(s.signedInfo.at))}. Натисніть, щоб відкликати.</span>`;
     } else {
-      html += `<button class="btn signbtn ${all ? "primary" : ""}" type="button" data-sign="${d.id}" ${all && state.canWrite && state.db ? "" : "disabled"}>Відмітити готовність відділу</button>
+      html += `<button class="btn signbtn ${all ? "primary" : ""}" type="button" data-sign="${d.id}" ${all && writable ? "" : "disabled"}>Відмітити готовність відділу</button>
         <span class="signinfo">${all ? "Усі задачі виконано, можна здавати." : `Спочатку виконайте всі задачі (${s.done}/${s.total}).`}</span>`;
     }
     html += `</div></article>`;
   });
-  html += `</section>`;
-  if (state.canWrite && state.db) {
-    html += `<div class="danger-zone">${state.confirmDel
-      ? `<span>Видалити партію ${esc(b.code)} разом з усіма відмітками?</span><button class="btn danger" type="button" data-act="delyes" data-id="${esc(b.id)}">Так, видалити</button><button class="btn ghost" type="button" data-act="delno">Скасувати</button>`
-      : `<button class="btn ghost danger" type="button" data-act="del">Видалити партію</button>`}</div>`;
-  }
-  html += `</div>`;
+  html += `</section></div>`;
   v.innerHTML = html;
 }
 
-function currentRoute() { const h = location.hash.replace(/^#/, ""); return h.startsWith("b-") ? h.slice(2) : null; }
+/* routes: #b-<batchId>, #c-<batchId>-<n> */
+function route() {
+  const h = decodeURIComponent(location.hash.replace(/^#/, ""));
+  if (h.startsWith("b-")) return { view: "batch", id: h.slice(2) };
+  if (h.startsWith("c-")) {
+    const rest = h.slice(2), k = rest.lastIndexOf("-");
+    if (k > 0) return { view: "car", id: rest.slice(0, k), n: parseInt(rest.slice(k + 1), 10) };
+  }
+  return { view: "home" };
+}
 function render() {
-  const id = currentRoute();
-  $("btnNew").hidden = !(state.db && state.canWrite) || !!id;
-  if (id) renderDetail(id); else renderHome();
+  const r = route();
+  $("btnNew").hidden = !(state.db && state.canWrite) || r.view !== "home";
+  if (r.view === "batch") renderBatch(r.id);
+  else if (r.view === "car") renderCar(r.id, r.n);
+  else renderHome();
   resolveNames();
 }
 
@@ -463,10 +591,10 @@ let nameReq = null;
 async function resolveNames() {
   if (!state.user) return;
   const ids = new Set();
-  Object.values(state.progress).forEach((p) => {
-    Object.values(p.tasks || {}).forEach((t) => t && t.by && ids.add(t.by));
-    if (p.signed && p.signed.by) ids.add(p.signed.by);
-  });
+  Object.values(state.cars).forEach((c) => Object.values((c && c.depts) || {}).forEach((p) => {
+    Object.values((p && p.tasks) || {}).forEach((t) => t && t.by && ids.add(t.by));
+    if (p && p.signed && p.signed.by) ids.add(p.signed.by);
+  }));
   const missing = [...ids].filter((i) => !(i in state.profiles));
   if (!missing.length || nameReq) return;
   nameReq = state.user.profiles(missing).then((ps) => {
@@ -492,29 +620,29 @@ function writeErr(e) {
   if (code === "permission_denied" || code === "not_granted") { state.canWrite = false; render(); toast("У вас немає прав на зміну даних."); }
   else toast("Не вдалося зберегти зміну. Перевірте з’єднання і спробуйте ще раз.");
 }
-async function writeProgress(batchId, deptId, patch) {
-  const key = batchId + "_" + deptId;
-  const ref = state.db.doc("progress/" + key);
+async function writeCar(batchId, n, deptId, patch) {
+  const key = carKey(batchId, n);
+  const ref = state.db.doc("cars/" + key);
   return queue(key, async () => {
     const snap = await ref.get();
-    if (snap.exists) await ref.update(patch);
-    else await ref.set({ batch: batchId, dept: deptId, tasks: {}, signed: { done: false }, ...patch });
+    if (snap.exists) await ref.update({ depts: { [deptId]: patch } });
+    else await ref.set({ batch: batchId, n, depts: { [deptId]: { tasks: {}, signed: { done: false }, ...patch } } });
   });
 }
-async function toggleTask(batchId, deptId, taskId, done) {
+async function toggleTask(batchId, n, deptId, taskId, done) {
   const now = new Date().toISOString();
   const patch = { tasks: { [taskId]: done ? { done: true, by: state.me, at: now } : { done: false, by: null, at: null } } };
   if (!done) patch.signed = { done: false, by: null, at: null }; // unticking a task withdraws the sign-off
-  try { await writeProgress(batchId, deptId, patch); } catch (e) { writeErr(e); render(); }
+  try { await writeCar(batchId, n, deptId, patch); } catch (e) { writeErr(e); render(); }
 }
-async function toggleSign(batchId, deptId) {
+async function toggleSign(batchId, n, deptId) {
   const d = DEPTS.find((x) => x.id === deptId);
-  const s = deptState(batchId, d);
+  const s = deptState(state.cars[carKey(batchId, n)], d);
   const on = !s.signed;
   if (on && s.done < s.total) return;
   try {
-    await writeProgress(batchId, deptId, { signed: on ? { done: true, by: state.me, at: new Date().toISOString() } : { done: false, by: null, at: null } });
-    toast(on ? `${d.name}: частину здано` : `${d.name}: здачу відкликано`);
+    await writeCar(batchId, n, deptId, { signed: on ? { done: true, by: state.me, at: new Date().toISOString() } : { done: false, by: null, at: null } });
+    toast(on ? `${d.name}: авто ${pad(n)} здано` : `${d.name}: здачу відкликано`);
   } catch (e) { writeErr(e); }
 }
 async function createBatch(data) {
@@ -524,10 +652,8 @@ async function createBatch(data) {
 }
 async function deleteBatch(id) {
   try {
-    for (const d of DEPTS) {
-      const key = id + "_" + d.id;
-      if (state.progress[key]) await queue(key, () => state.db.doc("progress/" + key).delete());
-    }
+    const keys = Object.keys(state.cars).filter((k) => state.cars[k] && state.cars[k].batch === id);
+    for (const key of keys) await queue(key, () => state.db.doc("cars/" + key).delete());
     await state.db.doc("batches/" + id).delete();
     state.confirmDel = false; location.hash = ""; toast("Партію видалено");
   } catch (e) { writeErr(e); }
@@ -535,11 +661,12 @@ async function deleteBatch(id) {
 
 /* ---------- events ---------- */
 document.addEventListener("click", async (ev) => {
-  const t = ev.target.closest("[data-open],[data-act],[data-sign]");
+  const t = ev.target.closest("[data-go],[data-act],[data-sign],[data-filter]");
   if (!t) return;
-  if (t.dataset.open) { location.hash = "b-" + t.dataset.open; return; }
-  const id = currentRoute();
-  if (t.dataset.sign && id) { t.disabled = true; await toggleSign(id, t.dataset.sign); return; }
+  if (t.dataset.go) { location.hash = t.dataset.go; return; }
+  if (t.dataset.filter) { state.filter = t.dataset.filter; render(); return; }
+  const r = route();
+  if (t.dataset.sign && r.view === "car") { t.disabled = true; await toggleSign(r.id, r.n, t.dataset.sign); return; }
   const a = t.dataset.act;
   if (a === "new") { state.showForm = true; render(); const f = $("fCode"); if (f) f.focus(); }
   else if (a === "cancel") { state.showForm = false; state.draft = null; render(); }
@@ -554,8 +681,8 @@ document.addEventListener("click", async (ev) => {
 });
 $("btnNew").addEventListener("click", () => { location.hash = ""; state.showForm = true; render(); const f = $("fCode"); if (f) f.focus(); window.scrollTo({ top: 0 }); });
 document.addEventListener("keydown", (ev) => {
-  const tr = ev.target.closest && ev.target.closest("tr[data-open]");
-  if (tr && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); location.hash = "b-" + tr.dataset.open; }
+  const tr = ev.target.closest && ev.target.closest("tr[data-go]");
+  if (tr && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); location.hash = tr.dataset.go; }
 });
 document.addEventListener("input", (ev) => {
   if (ev.target.closest && ev.target.closest("#newForm") && ev.target.id) { state.draft = state.draft || {}; state.draft[ev.target.id] = ev.target.value; }
@@ -563,9 +690,9 @@ document.addEventListener("input", (ev) => {
 document.addEventListener("change", (ev) => {
   const cb = ev.target.closest("[data-task]");
   if (!cb) return;
-  const id = currentRoute(); if (!id) return;
+  const r = route(); if (r.view !== "car") return;
   const [deptId, taskId] = cb.dataset.task.split("|");
-  toggleTask(id, deptId, taskId, cb.checked);
+  toggleTask(r.id, r.n, deptId, taskId, cb.checked);
 });
 document.addEventListener("submit", async (ev) => {
   if (ev.target.id !== "newForm") return;
@@ -574,18 +701,24 @@ document.addEventListener("submit", async (ev) => {
   const units = parseInt($("fUnits").value, 10), due = $("fDue").value, paint = $("fPaint").value.trim();
   const err = $("fErr");
   if (!code || !model) { err.textContent = "Вкажіть код партії та модель."; return; }
-  if (!(units >= 1)) { err.textContent = "Кількість має бути не менше 1."; return; }
+  if (!(units >= 1 && units <= MAX_UNITS)) { err.textContent = `Кількість авто має бути від 1 до ${MAX_UNITS}.`; return; }
   const btn = ev.target.querySelector("button[type=submit]"); btn.disabled = true; err.textContent = "";
   try { const id = await createBatch({ code, model, units, due, paint }); state.showForm = false; state.draft = null; toast(`Партію ${code} створено`); location.hash = "b-" + id; }
   catch (e) { btn.disabled = false; writeErr(e); }
 });
-window.addEventListener("hashchange", () => { state.confirmDel = false; render(); window.scrollTo({ top: 0 }); });
+let lastView = "";
+window.addEventListener("hashchange", () => {
+  const r = route();
+  if (r.view === "batch" && r.id !== lastView) state.filter = "all";
+  if (r.view === "batch") lastView = r.id;
+  state.confirmDel = false; render(); window.scrollTo({ top: 0 });
+});
 
 /* ---------- standalone mode (GitHub Pages etc.): data kept in this browser ---------- */
 function localDB() {
-  const KEY = "assembly-dashboard-db-v1";
-  let mem = { batches: {}, progress: {} };
-  const load = () => { try { const raw = localStorage.getItem(KEY); if (raw) mem = Object.assign({ batches: {}, progress: {} }, JSON.parse(raw)); } catch (e) {} };
+  const KEY = "assembly-dashboard-db-v2";
+  let mem = { batches: {}, cars: {} };
+  const load = () => { try { const raw = localStorage.getItem(KEY); if (raw) mem = Object.assign({ batches: {}, cars: {} }, JSON.parse(raw)); } catch (e) {} };
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(mem)); } catch (e) {} };
   const listeners = [];
   const emit = () => listeners.forEach((l) => l());
@@ -620,15 +753,29 @@ function localDB() {
 }
 
 /* ---------- boot ---------- */
+function subscribe(db, onLive, onFail) {
+  let live = { b: false, c: false };
+  db.collection("batches").orderBy("createdAt", "asc").onSnapshot((snap) => {
+    state.batches = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    state.loaded.b = true;
+    if (!snap.metadata.fromCache) { live.b = true; if (live.c) onLive(); }
+    render();
+  }, onFail);
+  db.collection("cars").onSnapshot((snap) => {
+    const m = {}; snap.docs.forEach((d) => { m[d.id] = d.data(); });
+    state.cars = m; state.loaded.c = true;
+    if (!snap.metadata.fromCache) { live.c = true; if (live.b) onLive(); }
+    render();
+  }, onFail);
+  return live;
+}
 render();
 (async () => {
   const conn = $("conn");
   if (!(window.claude && window.claude.use)) {
     state.db = localDB(); state.me = "local"; state.profiles.local = { name: "Цей пристрій" };
     conn.textContent = "Локальний режим: відмітки зберігаються лише в цьому браузері";
-    conn.className = "status-note";
-    state.db.collection("batches").orderBy("createdAt", "asc").onSnapshot((snap) => { state.batches = snap.docs.map((d) => ({ id: d.id, ...d.data() })); state.loaded.b = true; render(); });
-    state.db.collection("progress").onSnapshot((snap) => { const m = {}; snap.docs.forEach((d) => { m[d.id] = d.data(); }); state.progress = m; state.loaded.p = true; render(); });
+    subscribe(state.db, () => {}, () => {});
     return;
   }
   const db = await window.claude.use("db");
@@ -644,24 +791,12 @@ render();
     try { state.me = await user.id(); } catch (e) {}
     try { const ok = await user.can("data.write"); if (ok === false) state.canWrite = false; } catch (e) {}
   }
-  let live = { b: false, p: false };
-  const timer = setTimeout(() => {
-    if (!(live.b && live.p)) { conn.textContent = "Дані поки недоступні або можуть бути застарілими."; conn.className = "status-note warn"; state.loaded.b = true; render(); }
+  let timer;
+  const live = subscribe(db, () => { clearTimeout(timer); conn.textContent = "Онлайн · оновлюється наживо"; conn.className = "status-note"; },
+    () => { clearTimeout(timer); conn.textContent = "Зв’язок з базою втрачено. Оновіть сторінку пізніше."; conn.className = "status-note warn"; state.loaded.b = true; render(); });
+  timer = setTimeout(() => {
+    if (!(live.b && live.c)) { conn.textContent = "Дані поки недоступні або можуть бути застарілими."; conn.className = "status-note warn"; state.loaded.b = true; render(); }
   }, 10000);
-  const settle = () => { if (live.b && live.p) { clearTimeout(timer); conn.textContent = "Онлайн · оновлюється наживо"; conn.className = "status-note"; } };
-  const fail = () => { clearTimeout(timer); conn.textContent = "Зв’язок з базою втрачено. Оновіть сторінку пізніше."; conn.className = "status-note warn"; state.loaded.b = true; render(); };
-  db.collection("batches").orderBy("createdAt", "asc").onSnapshot((snap) => {
-    state.batches = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    state.loaded.b = true;
-    if (!snap.metadata.fromCache) { live.b = true; settle(); }
-    render();
-  }, fail);
-  db.collection("progress").onSnapshot((snap) => {
-    const m = {}; snap.docs.forEach((d) => { m[d.id] = d.data(); });
-    state.progress = m; state.loaded.p = true;
-    if (!snap.metadata.fromCache) { live.p = true; settle(); }
-    render();
-  }, fail);
 })();
 </script>
 
