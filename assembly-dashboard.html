@@ -191,6 +191,8 @@ label.f input { border: 1px solid var(--line); background: var(--surface-2); bor
 .pbar { width: 90px; height: 6px; border-radius: 3px; background: var(--surface-2); border: 1px solid var(--line); overflow: hidden; margin-bottom: 4px; }
 .pbar i { display: block; height: 100%; }
 table.cars { min-width: 760px; }
+.btn.sm { min-height: 30px; padding: 4px 10px; font-size: .85rem; }
+.warnbox { border: 1px solid var(--danger); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; font-size: .9rem; }
 .danger-zone { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(18px + env(safe-area-inset-bottom, 0px)); background: var(--fg); color: var(--bg); padding: 10px 16px; border-radius: 8px; font-size: .9rem; z-index: 20; max-width: calc(100% - 32px); }
 @media (prefers-reduced-motion: reduce) { .card { transition: none; } .card:hover { transform: none; } }
@@ -249,7 +251,7 @@ const EXAMPLES = [
 ];
 function offsetDate(days) { const d = new Date(); d.setDate(d.getDate() + days); return d.toISOString().slice(0, 10); }
 
-const state = { db: null, user: null, me: null, batches: [], cars: {}, loaded: { b: false, c: false }, profiles: {}, showForm: false, draft: null, confirmDel: false, canWrite: true, filter: "all" };
+const state = { db: null, user: null, me: null, batches: [], cars: {}, loaded: { b: false, c: false }, profiles: {}, showForm: false, draft: null, confirmDel: false, canWrite: true, filter: "all", editing: false, editDraft: null, pendingShrink: null };
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const pad = (n) => String(n).padStart(2, "0");
@@ -477,10 +479,11 @@ function renderBatch(id) {
         <span class="eyebrow">Партія <span class="mono" style="color:var(--accent)">${esc(b.code || "—")}</span></span>
         <h1>${esc(b.model || "Без назви")}</h1>
         <span class="facts muted"><span class="mono">${st.units} шт.</span>${b.paint ? `<span>Фарба: ${esc(b.paint)}</span>` : ""}<span>Термін: ${fmtDue(b.due)}${dl !== null && !st.ready ? (dl >= 0 ? ` (лишилось ${dl} дн.)` : ` (прострочено ${-dl} дн.)`) : ""}</span></span>
-        ${batchPill(b, st)}
+        <div class="row">${batchPill(b, st)}${state.canWrite && state.db && !state.editing ? `<button class="btn ghost sm" type="button" data-act="edit">✎ Редагувати партію</button>` : ""}</div>
         <div class="deptbars">${DEPTS.map((d, i) => { const x = st.depts[i]; return `<div class="db"><span class="dn">${esc(d.short)}</span><div class="bar2"><i class="g" style="width:${(x.signedFrac * 100).toFixed(1)}%"></i><i class="a" style="width:${(Math.max(0, x.taskFrac - x.signedFrac) * 100).toFixed(1)}%"></i></div><span class="mono dv">${x.signedCars}/${st.units}</span></div>`; }).join("")}</div>
       </div>
     </section>
+    ${state.editing ? editFormHtml(b) : ""}
     <section class="stack-sm">
       <div class="section-head"><h2>Авто в партії</h2>${legendHtml()}</div>
       <div class="filters" role="group" aria-label="Фільтр авто">
@@ -503,6 +506,34 @@ function renderBatch(id) {
   }
   html += `</div>`;
   v.innerHTML = html;
+}
+
+/* cars beyond `units` that already carry marks */
+function marksBeyond(batchId, units) {
+  return Object.keys(state.cars).filter((k) => {
+    const c = state.cars[k];
+    if (!c || c.batch !== batchId || !(c.n > units)) return false;
+    return Object.values(c.depts || {}).some((p) => (p && p.signed && p.signed.done) || Object.values((p && p.tasks) || {}).some((t) => t && t.done));
+  });
+}
+function editFormHtml(b) {
+  const f = state.editDraft || {};
+  const val = (k, d) => esc(f[k] !== undefined ? f[k] : d);
+  const ps = state.pendingShrink;
+  return `<form class="panel" id="editForm" novalidate>
+    <div class="section-head"><h2>Редагування партії</h2><button class="btn ghost" type="button" data-act="editcancel">Скасувати</button></div>
+    <div class="form-grid">
+      <label class="f">Код партії<input id="eCode" maxlength="24" value="${val("eCode", b.code || "")}" required></label>
+      <label class="f">Модель / тип авто<input id="eModel" maxlength="60" value="${val("eModel", b.model || "")}" required></label>
+      <label class="f">Кількість авто, шт.<input id="eUnits" type="number" min="1" max="${MAX_UNITS}" value="${val("eUnits", unitsOf(b))}" required></label>
+      <label class="f">Плановий термін<input id="eDue" type="date" value="${val("eDue", b.due || "")}"></label>
+      <label class="f" style="grid-column:1 / -1">Колір / код фарби (необов’язково)<input id="ePaint" maxlength="60" value="${val("ePaint", b.paint || "")}"></label>
+    </div>
+    <p class="muted" style="margin:0;font-size:.85rem">Нові авто додаються в кінець списку з порожніми відмітками. Якщо кількість зменшити, з кінця списку прибираються авто з найбільшими номерами.</p>
+    ${ps ? `<div class="warnbox" role="alert"><strong>Зменшення до ${ps.units} шт. видалить відмітки ${ps.keys.length} авто</strong> (${ps.labels.map(esc).join(", ")}). Цю дію не можна скасувати.
+      <div class="row"><button class="btn danger" type="button" data-act="shrinkyes">Так, зменшити і видалити відмітки</button><button class="btn ghost" type="button" data-act="shrinkno">Ні, повернутись</button></div></div>` : ""}
+    <div class="row"><button class="btn primary" type="submit" ${ps ? "disabled" : ""}>Зберегти зміни</button><span class="err" id="eErr"></span></div>
+  </form>`;
 }
 
 function renderCar(batchId, n) {
@@ -642,6 +673,14 @@ async function createBatch(data) {
   await ref.set({ ...data, createdAt: new Date().toISOString(), createdBy: state.me });
   return ref.id;
 }
+async function saveBatch(id, data, dropKeys) {
+  try {
+    for (const key of dropKeys) await queue(key, () => state.db.doc("cars/" + key).delete());
+    await queue("batch_" + id, () => state.db.doc("batches/" + id).update(data));
+    state.editing = false; state.editDraft = null; state.pendingShrink = null;
+    render(); toast("Зміни партії збережено");
+  } catch (e) { writeErr(e); render(); }
+}
 async function deleteBatch(id) {
   try {
     const keys = Object.keys(state.cars).filter((k) => state.cars[k] && state.cars[k].batch === id);
@@ -670,6 +709,13 @@ document.addEventListener("click", async (ev) => {
   else if (a === "del") { state.confirmDel = true; render(); }
   else if (a === "delno") { state.confirmDel = false; render(); }
   else if (a === "delyes") { t.disabled = true; await deleteBatch(t.dataset.id); }
+  else if (a === "edit") { state.editing = true; state.editDraft = null; state.pendingShrink = null; render(); const f = $("eUnits"); if (f) f.focus(); }
+  else if (a === "editcancel") { state.editing = false; state.editDraft = null; state.pendingShrink = null; render(); }
+  else if (a === "shrinkno") { state.pendingShrink = null; render(); const f = $("eUnits"); if (f) f.focus(); }
+  else if (a === "shrinkyes" && state.pendingShrink && r.view === "batch") {
+    t.disabled = true; const ps = state.pendingShrink;
+    await saveBatch(r.id, ps.data, ps.allKeys);
+  }
 });
 $("btnNew").addEventListener("click", () => { location.hash = ""; state.showForm = true; render(); const f = $("fCode"); if (f) f.focus(); window.scrollTo({ top: 0 }); });
 document.addEventListener("keydown", (ev) => {
@@ -678,6 +724,7 @@ document.addEventListener("keydown", (ev) => {
 });
 document.addEventListener("input", (ev) => {
   if (ev.target.closest && ev.target.closest("#newForm") && ev.target.id) { state.draft = state.draft || {}; state.draft[ev.target.id] = ev.target.value; }
+  if (ev.target.closest && ev.target.closest("#editForm") && ev.target.id) { state.editDraft = state.editDraft || {}; state.editDraft[ev.target.id] = ev.target.value; if (state.pendingShrink) { state.pendingShrink = null; render(); const f = $(ev.target.id); if (f) { f.focus(); try { f.setSelectionRange(f.value.length, f.value.length); } catch (e) {} } } }
 });
 document.addEventListener("change", (ev) => {
   const cb = ev.target.closest("[data-task]");
@@ -685,6 +732,24 @@ document.addEventListener("change", (ev) => {
   const r = route(); if (r.view !== "car") return;
   const [deptId, taskId] = cb.dataset.task.split("|");
   toggleTask(r.id, r.n, deptId, taskId, cb.checked);
+});
+document.addEventListener("submit", async (ev) => {
+  if (ev.target.id !== "editForm") return;
+  ev.preventDefault();
+  const r = route(); if (r.view !== "batch") return;
+  const b = state.batches.find((x) => x.id === r.id); if (!b) return;
+  const code = $("eCode").value.trim(), model = $("eModel").value.trim();
+  const units = parseInt($("eUnits").value, 10), due = $("eDue").value, paint = $("ePaint").value.trim();
+  const err = $("eErr");
+  if (!code || !model) { err.textContent = "Вкажіть код партії та модель."; return; }
+  if (!(units >= 1 && units <= MAX_UNITS)) { err.textContent = `Кількість авто має бути від 1 до ${MAX_UNITS}.`; return; }
+  const data = { code, model, units, due, paint };
+  // every stored car record beyond the new count goes; ask first if any of them has marks
+  const allKeys = Object.keys(state.cars).filter((k) => state.cars[k] && state.cars[k].batch === b.id && state.cars[k].n > units);
+  const marked = marksBeyond(b.id, units);
+  if (marked.length) { state.pendingShrink = { units, data, keys: marked, allKeys, labels: marked.map((k) => carLabel(b, state.cars[k].n)) }; render(); return; }
+  ev.target.querySelector("button[type=submit]").disabled = true;
+  await saveBatch(b.id, data, allKeys);
 });
 document.addEventListener("submit", async (ev) => {
   if (ev.target.id !== "newForm") return;
@@ -703,7 +768,8 @@ window.addEventListener("hashchange", () => {
   const r = route();
   if (r.view === "batch" && r.id !== lastView) state.filter = "all";
   if (r.view === "batch") lastView = r.id;
-  state.confirmDel = false; render(); window.scrollTo({ top: 0 });
+  state.confirmDel = false; state.editing = false; state.editDraft = null; state.pendingShrink = null;
+  render(); window.scrollTo({ top: 0 });
 });
 
 /* ---------- standalone mode (GitHub Pages etc.): data kept in this browser ---------- */
