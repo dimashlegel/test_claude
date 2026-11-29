@@ -193,6 +193,9 @@ label.f input { border: 1px solid var(--line); background: var(--surface-2); bor
 table.cars { min-width: 760px; }
 .btn.sm { min-height: 30px; padding: 4px 10px; font-size: .85rem; }
 .warnbox { border: 1px solid var(--danger); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; font-size: .9rem; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+td.act { text-align: right; }
+.confirm-row td, .confirm-row th { background: var(--surface-2); }
 .danger-zone { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(18px + env(safe-area-inset-bottom, 0px)); background: var(--fg); color: var(--bg); padding: 10px 16px; border-radius: 8px; font-size: .9rem; z-index: 20; max-width: calc(100% - 32px); }
 @media (prefers-reduced-motion: reduce) { .card { transition: none; } .card:hover { transform: none; } }
@@ -251,7 +254,7 @@ const EXAMPLES = [
 ];
 function offsetDate(days) { const d = new Date(); d.setDate(d.getDate() + days); return d.toISOString().slice(0, 10); }
 
-const state = { db: null, user: null, me: null, batches: [], cars: {}, loaded: { b: false, c: false }, profiles: {}, showForm: false, draft: null, confirmDel: false, canWrite: true, filter: "all", editing: false, editDraft: null, pendingShrink: null };
+const state = { db: null, user: null, me: null, batches: [], cars: {}, loaded: { b: false, c: false }, profiles: {}, showForm: false, draft: null, confirmDel: false, confirmCar: null, canWrite: true, filter: "all", editing: false, editDraft: null, pendingShrink: null };
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const pad = (n) => String(n).padStart(2, "0");
@@ -259,7 +262,19 @@ const pad = (n) => String(n).padStart(2, "0");
 /* ---------- derived ---------- */
 function carKey(batchId, n) { return batchId + "_" + n; }
 function carLabel(b, n) { return (b.code || "Авто") + "-" + pad(n); }
-function unitsOf(b) { return Math.max(0, Math.min(MAX_UNITS, parseInt(b.units, 10) || 0)); }
+const MAX_NUMBER = 9999;
+/* b.units is the highest car number issued; b.removed lists numbers deleted from the batch */
+function carNums(b) {
+  const max = Math.max(0, Math.min(MAX_NUMBER, parseInt(b.units, 10) || 0));
+  const gone = new Set(Array.isArray(b.removed) ? b.removed : []);
+  const out = [];
+  for (let n = 1; n <= max; n++) if (!gone.has(n)) out.push(n);
+  return out;
+}
+function unitsOf(b) { return carNums(b).length; }
+function hasMarks(c) {
+  return !!c && Object.values(c.depts || {}).some((p) => (p && p.signed && p.signed.done) || Object.values((p && p.tasks) || {}).some((t) => t && t.done));
+}
 function deptState(car, dept) {
   const p = car && car.depts && car.depts[dept.id];
   const tasks = (p && p.tasks) || {};
@@ -275,9 +290,9 @@ function carStats(batchId, n) {
   return { n, ds, tasksDone, signed, pct: Math.round(tasksDone / TASKS_PER_CAR * 100), ready: signed === DEPTS.length, started: tasksDone > 0 || signed > 0 };
 }
 function batchStats(b) {
-  const units = unitsOf(b);
-  const cars = [];
-  for (let n = 1; n <= units; n++) cars.push(carStats(b.id, n));
+  const nums = carNums(b);
+  const units = nums.length;
+  const cars = nums.map((n) => carStats(b.id, n));
   const depts = DEPTS.map((d, i) => {
     const signedCars = cars.filter((c) => c.ds[i].signed).length;
     const tasks = cars.reduce((k, c) => k + c.ds[i].done, 0);
@@ -489,14 +504,22 @@ function renderBatch(id) {
       <div class="filters" role="group" aria-label="Фільтр авто">
         ${[["all", "Усі"], ["work", "В роботі"], ["idle", "Не розпочато"], ["ready", "Готові"]].map(([k, l]) => `<button type="button" class="chip ${state.filter === k ? "on" : ""}" data-filter="${k}" aria-pressed="${state.filter === k}">${l} <span class="mono">${counts[k]}</span></button>`).join("")}
       </div>
-      <div class="matrix-wrap"><table class="matrix cars"><thead><tr><th>Авто</th>${DEPTS.map((d) => `<th>${esc(d.short)}</th>`).join("")}<th>Готовність</th><th>Статус</th></tr></thead><tbody>`;
-  if (!shown.length) html += `<tr><td colspan="${DEPTS.length + 3}" class="muted">Немає авто з таким статусом.</td></tr>`;
+      <div class="matrix-wrap"><table class="matrix cars"><thead><tr><th>Авто</th>${DEPTS.map((d) => `<th>${esc(d.short)}</th>`).join("")}<th>Готовність</th><th>Статус</th>${writableNow() ? `<th><span class="sr">Дії</span></th>` : ""}</tr></thead><tbody>`;
+  if (!shown.length) html += `<tr><td colspan="${DEPTS.length + 4}" class="muted">Немає авто з таким статусом.</td></tr>`;
   shown.forEach((c) => {
+    const pos = st.cars.indexOf(c) + 1;
+    const key = carKey(b.id, c.n);
+    if (state.confirmCar === key) {
+      html += `<tr class="confirm-row"><th scope="row"><span class="mono" style="color:var(--accent)">${esc(carLabel(b, c.n))}</span></th>
+        <td colspan="${DEPTS.length + 3}"><div class="row"><span>${hasMarks(state.cars[key]) ? "Видалити це авто з партії разом з усіма відмітками?" : "Видалити це авто з партії?"}</span>
+        <button class="btn danger sm" type="button" data-act="carDelYes" data-n="${c.n}">Так, видалити</button><button class="btn ghost sm" type="button" data-act="carDelNo">Скасувати</button></div></td></tr>`;
+      return;
+    }
     html += `<tr data-go="c-${esc(b.id)}-${c.n}" tabindex="0">
-      <th scope="row"><span class="mono" style="color:var(--accent)">${esc(carLabel(b, c.n))}</span><br><span class="muted" style="font-weight:400;font-size:.8rem">Авто ${c.n} з ${st.units}</span></th>
+      <th scope="row"><span class="mono" style="color:var(--accent)">${esc(carLabel(b, c.n))}</span><br><span class="muted" style="font-weight:400;font-size:.8rem">Авто ${pos} з ${st.units}</span></th>
       ${c.ds.map((s) => `<td>${deptCell(s)}</td>`).join("")}
       <td><div class="pbar"><i style="width:${c.pct}%;background:${c.ready ? "var(--done)" : "var(--work)"}"></i></div><span class="mono" style="font-size:.8rem">${c.pct}%</span></td>
-      <td>${carPill(c)}</td></tr>`;
+      <td>${carPill(c)}</td>${writableNow() ? `<td class="act"><button class="btn ghost sm danger" type="button" data-act="carDel" data-n="${c.n}" title="Видалити ${esc(carLabel(b, c.n))} з партії" ${st.units > 1 ? "" : "disabled"}>Видалити</button></td>` : ""}</tr>`;
   });
   html += `</tbody></table></div></section>`;
   if (state.canWrite && state.db) {
@@ -508,14 +531,7 @@ function renderBatch(id) {
   v.innerHTML = html;
 }
 
-/* cars beyond `units` that already carry marks */
-function marksBeyond(batchId, units) {
-  return Object.keys(state.cars).filter((k) => {
-    const c = state.cars[k];
-    if (!c || c.batch !== batchId || !(c.n > units)) return false;
-    return Object.values(c.depts || {}).some((p) => (p && p.signed && p.signed.done) || Object.values((p && p.tasks) || {}).some((t) => t && t.done));
-  });
-}
+function writableNow() { return !!(state.canWrite && state.db); }
 function editFormHtml(b) {
   const f = state.editDraft || {};
   const val = (k, d) => esc(f[k] !== undefined ? f[k] : d);
@@ -529,7 +545,7 @@ function editFormHtml(b) {
       <label class="f">Плановий термін<input id="eDue" type="date" value="${val("eDue", b.due || "")}"></label>
       <label class="f" style="grid-column:1 / -1">Колір / код фарби (необов’язково)<input id="ePaint" maxlength="60" value="${val("ePaint", b.paint || "")}"></label>
     </div>
-    <p class="muted" style="margin:0;font-size:.85rem">Нові авто додаються в кінець списку з порожніми відмітками. Якщо кількість зменшити, з кінця списку прибираються авто з найбільшими номерами.</p>
+    <p class="muted" style="margin:0;font-size:.85rem">Нові авто додаються в кінець списку з порожніми відмітками і отримують наступні номери. Якщо кількість зменшити, прибираються авто з найбільшими номерами. Конкретне авто можна видалити кнопкою «Видалити» в його рядку.</p>
     ${ps ? `<div class="warnbox" role="alert"><strong>Зменшення до ${ps.units} шт. видалить відмітки ${ps.keys.length} авто</strong> (${ps.labels.map(esc).join(", ")}). Цю дію не можна скасувати.
       <div class="row"><button class="btn danger" type="button" data-act="shrinkyes">Так, зменшити і видалити відмітки</button><button class="btn ghost" type="button" data-act="shrinkno">Ні, повернутись</button></div></div>` : ""}
     <div class="row"><button class="btn primary" type="submit" ${ps ? "disabled" : ""}>Зберегти зміни</button><span class="err" id="eErr"></span></div>
@@ -540,8 +556,9 @@ function renderCar(batchId, n) {
   const v = $("view");
   const b = state.batches.find((x) => x.id === batchId);
   if (!b) { v.innerHTML = state.loaded.b ? notFound("Авто не знайдено") : loadingHtml("Отримуємо дані авто…"); return; }
-  const units = unitsOf(b);
-  if (!(n >= 1 && n <= units)) { v.innerHTML = notFound("Такого авто в партії немає"); return; }
+  const nums = carNums(b), units = nums.length, idx = nums.indexOf(n);
+  if (idx < 0) { v.innerHTML = notFound("Такого авто в партії немає"); return; }
+  const prevN = nums[idx - 1], nextN = nums[idx + 1];
   const cs = carStats(batchId, n);
   const writable = state.canWrite && state.db;
   let html = `<div class="stack">
@@ -551,12 +568,12 @@ function renderCar(batchId, n) {
       <div class="meta">
         <span class="eyebrow">${esc(b.model || "")} · партія <span class="mono" style="color:var(--accent)">${esc(b.code || "—")}</span></span>
         <h1 class="mono-h">${esc(carLabel(b, n))}</h1>
-        <span class="facts muted"><span>Авто ${n} з ${units}</span>${b.paint ? `<span>Фарба: ${esc(b.paint)}</span>` : ""}<span>Термін партії: ${fmtDue(b.due)}</span></span>
+        <span class="facts muted"><span>Авто ${idx + 1} з ${units}</span>${b.paint ? `<span>Фарба: ${esc(b.paint)}</span>` : ""}<span>Термін партії: ${fmtDue(b.due)}</span></span>
         ${carPill(cs)}
         <span class="muted" style="font-size:.88rem">Виконано задач: <span class="mono">${cs.tasksDone}/${TASKS_PER_CAR}</span> · здали відділи: <span class="mono">${cs.signed}/${DEPTS.length}</span></span>
         <div class="row">
-          <a class="btn" href="#c-${esc(b.id)}-${n - 1}" ${n > 1 ? "" : 'aria-disabled="true" tabindex="-1" style="pointer-events:none;opacity:.45"'}>← Авто ${pad(Math.max(1, n - 1))}</a>
-          <a class="btn" href="#c-${esc(b.id)}-${n + 1}" ${n < units ? "" : 'aria-disabled="true" tabindex="-1" style="pointer-events:none;opacity:.45"'}>Авто ${pad(Math.min(units, n + 1))} →</a>
+          ${prevN ? `<a class="btn" href="#c-${esc(b.id)}-${prevN}">← Авто ${pad(prevN)}</a>` : `<span class="btn" aria-disabled="true" style="opacity:.45">← Попереднього немає</span>`}
+          ${nextN ? `<a class="btn" href="#c-${esc(b.id)}-${nextN}">Авто ${pad(nextN)} →</a>` : `<span class="btn" aria-disabled="true" style="opacity:.45">Наступного немає →</span>`}
         </div>
       </div>
     </section>
@@ -586,7 +603,15 @@ function renderCar(batchId, n) {
     }
     html += `</div></article>`;
   });
-  html += `</section></div>`;
+  html += `</section>`;
+  if (writable) {
+    const key = carKey(batchId, n);
+    html += `<div class="danger-zone">${state.confirmCar === key
+      ? `<span>${hasMarks(state.cars[key]) ? `Видалити ${esc(carLabel(b, n))} з партії разом з усіма відмітками? Цю дію не можна скасувати.` : `Видалити ${esc(carLabel(b, n))} з партії?`}</span><button class="btn danger" type="button" data-act="carDelYes" data-n="${n}">Так, видалити авто</button><button class="btn ghost" type="button" data-act="carDelNo">Скасувати</button>`
+      : units > 1 ? `<button class="btn ghost danger" type="button" data-act="carDel" data-n="${n}">Видалити авто з партії</button>`
+      : `<span class="muted">Це єдине авто в партії. Щоб прибрати його, видаліть усю партію.</span>`}</div>`;
+  }
+  html += `</div>`;
   v.innerHTML = html;
 }
 
@@ -681,6 +706,22 @@ async function saveBatch(id, data, dropKeys) {
     render(); toast("Зміни партії збережено");
   } catch (e) { writeErr(e); render(); }
 }
+async function deleteCar(b, n) {
+  const key = carKey(b.id, n);
+  const removed = Array.isArray(b.removed) ? b.removed.slice() : [];
+  if (!removed.includes(n)) removed.push(n);
+  removed.sort((x, y) => x - y);
+  const nums = carNums(b), idx = nums.indexOf(n);
+  const after = nums[idx + 1] || nums[idx - 1];
+  try {
+    await queue("batch_" + b.id, () => state.db.doc("batches/" + b.id).update({ removed }));
+    if (state.cars[key]) await queue(key, () => state.db.doc("cars/" + key).delete());
+    state.confirmCar = null;
+    toast(`${carLabel(b, n)} видалено з партії`);
+    const r = route();
+    if (r.view === "car") location.hash = after ? `c-${b.id}-${after}` : `b-${b.id}`; else render();
+  } catch (e) { writeErr(e); render(); }
+}
 async function deleteBatch(id) {
   try {
     const keys = Object.keys(state.cars).filter((k) => state.cars[k] && state.cars[k].batch === id);
@@ -709,6 +750,12 @@ document.addEventListener("click", async (ev) => {
   else if (a === "del") { state.confirmDel = true; render(); }
   else if (a === "delno") { state.confirmDel = false; render(); }
   else if (a === "delyes") { t.disabled = true; await deleteBatch(t.dataset.id); }
+  else if (a === "carDel") { ev.stopPropagation(); const id = r.id; state.confirmCar = carKey(id, parseInt(t.dataset.n, 10)); render(); }
+  else if (a === "carDelNo") { state.confirmCar = null; render(); }
+  else if (a === "carDelYes") {
+    const b = state.batches.find((x) => x.id === r.id);
+    if (b) { t.disabled = true; await deleteCar(b, parseInt(t.dataset.n, 10)); }
+  }
   else if (a === "edit") { state.editing = true; state.editDraft = null; state.pendingShrink = null; render(); const f = $("eUnits"); if (f) f.focus(); }
   else if (a === "editcancel") { state.editing = false; state.editDraft = null; state.pendingShrink = null; render(); }
   else if (a === "shrinkno") { state.pendingShrink = null; render(); const f = $("eUnits"); if (f) f.focus(); }
@@ -719,6 +766,7 @@ document.addEventListener("click", async (ev) => {
 });
 $("btnNew").addEventListener("click", () => { location.hash = ""; state.showForm = true; render(); const f = $("fCode"); if (f) f.focus(); window.scrollTo({ top: 0 }); });
 document.addEventListener("keydown", (ev) => {
+  if (ev.target.closest && ev.target.closest("button,a,input")) return;
   const tr = ev.target.closest && ev.target.closest("tr[data-go]");
   if (tr && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); location.hash = tr.dataset.go; }
 });
@@ -743,10 +791,16 @@ document.addEventListener("submit", async (ev) => {
   const err = $("eErr");
   if (!code || !model) { err.textContent = "Вкажіть код партії та модель."; return; }
   if (!(units >= 1 && units <= MAX_UNITS)) { err.textContent = `Кількість авто має бути від 1 до ${MAX_UNITS}.`; return; }
-  const data = { code, model, units, due, paint };
-  // every stored car record beyond the new count goes; ask first if any of them has marks
-  const allKeys = Object.keys(state.cars).filter((k) => state.cars[k] && state.cars[k].batch === b.id && state.cars[k].n > units);
-  const marked = marksBeyond(b.id, units);
+  const nums = carNums(b);
+  const removed = Array.isArray(b.removed) ? b.removed : [];
+  let maxNo, dropNums = [];
+  if (units >= nums.length) maxNo = Math.max(parseInt(b.units, 10) || 0, nums.length ? nums[nums.length - 1] : 0) + (units - nums.length);
+  else { dropNums = nums.slice(units); maxNo = nums[units - 1]; }
+  if (maxNo > MAX_NUMBER) { err.textContent = "Забагато номерів у партії. Створіть нову партію."; return; }
+  const data = { code, model, units: maxNo, removed: removed.filter((x) => x <= maxNo), due, paint };
+  // records of dropped cars go; ask first if any of them has marks
+  const allKeys = Object.keys(state.cars).filter((k) => state.cars[k] && state.cars[k].batch === b.id && (state.cars[k].n > maxNo || dropNums.includes(state.cars[k].n)));
+  const marked = allKeys.filter((k) => hasMarks(state.cars[k]));
   if (marked.length) { state.pendingShrink = { units, data, keys: marked, allKeys, labels: marked.map((k) => carLabel(b, state.cars[k].n)) }; render(); return; }
   ev.target.querySelector("button[type=submit]").disabled = true;
   await saveBatch(b.id, data, allKeys);
@@ -768,7 +822,7 @@ window.addEventListener("hashchange", () => {
   const r = route();
   if (r.view === "batch" && r.id !== lastView) state.filter = "all";
   if (r.view === "batch") lastView = r.id;
-  state.confirmDel = false; state.editing = false; state.editDraft = null; state.pendingShrink = null;
+  state.confirmDel = false; state.confirmCar = null; state.editing = false; state.editDraft = null; state.pendingShrink = null;
   render(); window.scrollTo({ top: 0 });
 });
 
